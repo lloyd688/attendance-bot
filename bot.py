@@ -9,6 +9,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.constants import ParseMode
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -56,6 +57,11 @@ def fmt_time(dt):
     return dt.strftime('%H:%M')
 
 
+def fmt_date(dt):
+    days = ['จันทร์','อังคาร','พุธ','พฤหัส','ศุกร์','เสาร์','อาทิตย์']
+    return f"{days[dt.weekday()]} {dt.strftime('%d/%m/%Y')}"
+
+
 def find_today_record(ws, user_id):
     records = ws.get_all_records()
     today = today_str()
@@ -74,229 +80,321 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "📌 คำสั่งทั้งหมด:\n\n"
-        "👤 สมาชิก:\n"
-        "/checkin — เข้างาน\n"
-        "/checkout — ออกงาน\n"
-        "/mystatus — ดูสถิติตัวเอง\n\n"
-        "👑 Admin:\n"
-        "/report — รายงานวันนี้\n"
-        "/monthly — สรุปรายเดือน\n"
-        "/absent — ใครยังไม่เข้างานวันนี้"
+    now = now_bkk()
+    text = (
+        f"┌─────────────────────\n"
+        f"│ 🏢 <b>ระบบเข้า-ออกงาน</b>\n"
+        f"│ 📅 {fmt_date(now)}  🕐 {fmt_time(now)} น.\n"
+        f"└─────────────────────\n\n"
+        f"👤 <b>สมาชิก:</b>\n"
+        f"  /checkin — เข้างาน\n"
+        f"  /checkout — ออกงาน\n"
+        f"  /mystatus — ดูสถิติตัวเอง\n\n"
+        f"👑 <b>Admin:</b>\n"
+        f"  /report — รายงานวันนี้\n"
+        f"  /monthly — สรุปรายเดือน\n"
+        f"  /absent — ใครยังไม่เข้างาน"
     )
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
 async def cmd_checkin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    ws = get_worksheet()
-    row_idx, record = find_today_record(ws, user.id)
+    try:
+        ws = get_worksheet()
+        row_idx, record = find_today_record(ws, user.id)
+        now = now_bkk()
 
-    if record and record['CheckIn']:
-        await update.message.reply_text(
-            f"⚠️ เข้างานแล้วนะ วันนี้ตั้งแต่ {record['CheckIn']} น."
+        if record and record['CheckIn']:
+            text = (
+                f"┌─────────────────────\n"
+                f"│ ⚠️ <b>เข้างานแล้ว!</b>\n"
+                f"└─────────────────────\n\n"
+                f"👤 {user.full_name}\n"
+                f"🕐 เข้างานตั้งแต่ <b>{record['CheckIn']} น.</b>\n\n"
+                f"กด /checkout เมื่อเลิกงาน"
+            )
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+            return
+
+        ws.append_row([
+            today_str(), str(user.id), user.username or '',
+            user.full_name, fmt_time(now), '', '', 'กำลังทำงาน'
+        ])
+
+        text = (
+            f"┌─────────────────────\n"
+            f"│ ✅ <b>เข้างานสำเร็จ!</b>\n"
+            f"└─────────────────────\n\n"
+            f"👤 <b>{user.full_name}</b>\n"
+            f"📅 {fmt_date(now)}\n"
+            f"🕐 เวลาเข้า: <b>{fmt_time(now)} น.</b>\n"
+            f"🎯 เป้าหมาย: ทำงานให้ครบ <b>{REQUIRED_HOURS} ชม.</b>\n"
+            f"⏰ เลิกงาน: ประมาณ <b>{(now.hour + REQUIRED_HOURS) % 24:02d}:{now.strftime('%M')} น.</b>"
         )
-        return
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
-    now = now_bkk()
-    ws.append_row([
-        today_str(), str(user.id), user.username or '',
-        user.full_name, fmt_time(now), '', '', 'กำลังทำงาน'
-    ])
-
-    await update.message.reply_text(
-        f"✅ เข้างานแล้ว!\n"
-        f"👤 {user.full_name}\n"
-        f"🕐 {fmt_time(now)} น.\n"
-        f"💪 ทำงานให้ครบ {REQUIRED_HOURS} ชม. นะ!"
-    )
+    except Exception as e:
+        logger.error(f"checkin error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def cmd_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    ws = get_worksheet()
-    row_idx, record = find_today_record(ws, user.id)
+    try:
+        ws = get_worksheet()
+        row_idx, record = find_today_record(ws, user.id)
+        now = now_bkk()
 
-    if not record or not record['CheckIn']:
-        await update.message.reply_text("❌ ยังไม่ได้เข้างานวันนี้นะ กด /checkin ก่อนเลย")
-        return
+        if not record or not record['CheckIn']:
+            await update.message.reply_text(
+                "┌─────────────────────\n"
+                "│ ❌ ยังไม่ได้เข้างาน!\n"
+                "└─────────────────────\n\n"
+                "กด /checkin ก่อนนะ",
+                parse_mode=ParseMode.HTML
+            )
+            return
 
-    if record['CheckOut']:
-        await update.message.reply_text(
-            f"⚠️ ออกงานไปแล้วนะ วันนี้ทำงาน {record['Hours']} ชม."
+        if record['CheckOut']:
+            text = (
+                f"┌─────────────────────\n"
+                f"│ ⚠️ <b>ออกงานแล้ว!</b>\n"
+                f"└─────────────────────\n\n"
+                f"👤 {user.full_name}\n"
+                f"⏱ วันนี้ทำงาน <b>{record['Hours']} ชม.</b> แล้ว"
+            )
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+            return
+
+        checkin_dt = TZ.localize(datetime.strptime(f"{today_str()} {record['CheckIn']}", '%Y-%m-%d %H:%M'))
+        hours = round((now - checkin_dt).total_seconds() / 3600, 2)
+
+        if hours >= REQUIRED_HOURS:
+            status_icon = "✅"
+            status_text = f"ครบ {REQUIRED_HOURS} ชม. แล้ว! ยอดเยี่ยม 🎉"
+            status_db = f"✅ ครบ {REQUIRED_HOURS} ชม."
+        else:
+            remaining = round(REQUIRED_HOURS - hours, 1)
+            status_icon = "⚠️"
+            status_text = f"ยังไม่ครบ เหลือ {remaining} ชม."
+            status_db = f"⚠️ ยังไม่ครบ (เหลือ {remaining} ชม.)"
+
+        ws.update_cell(row_idx, 6, fmt_time(now))
+        ws.update_cell(row_idx, 7, str(hours))
+        ws.update_cell(row_idx, 8, status_db)
+
+        text = (
+            f"┌─────────────────────\n"
+            f"│ 👋 <b>ออกงานสำเร็จ!</b>\n"
+            f"└─────────────────────\n\n"
+            f"👤 <b>{user.full_name}</b>\n"
+            f"📅 {fmt_date(now)}\n"
+            f"🟢 เข้างาน: <b>{record['CheckIn']} น.</b>\n"
+            f"🔴 ออกงาน: <b>{fmt_time(now)} น.</b>\n"
+            f"⏱ รวม: <b>{hours} ชม.</b>\n\n"
+            f"{status_icon} {status_text}"
         )
-        return
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
-    now = now_bkk()
-    checkin_dt = TZ.localize(datetime.strptime(f"{today_str()} {record['CheckIn']}", '%Y-%m-%d %H:%M'))
-    hours = round((now - checkin_dt).total_seconds() / 3600, 2)
-
-    if hours >= REQUIRED_HOURS:
-        status = f"✅ ครบ {REQUIRED_HOURS} ชม."
-    else:
-        remaining = round(REQUIRED_HOURS - hours, 1)
-        status = f"⚠️ ยังไม่ครบ (เหลือ {remaining} ชม.)"
-
-    ws.update_cell(row_idx, 6, fmt_time(now))
-    ws.update_cell(row_idx, 7, str(hours))
-    ws.update_cell(row_idx, 8, status)
-
-    await update.message.reply_text(
-        f"👋 ออกงานแล้ว!\n"
-        f"👤 {user.full_name}\n"
-        f"🕐 เข้า {record['CheckIn']} น. — ออก {fmt_time(now)} น.\n"
-        f"⏱ รวม {hours} ชม.\n"
-        f"{status}"
-    )
+    except Exception as e:
+        logger.error(f"checkout error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def cmd_mystatus(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    ws = get_worksheet()
-    records = ws.get_all_records()
-    today = today_str()
-    month = today[:7]
+    try:
+        ws = get_worksheet()
+        records = ws.get_all_records()
+        today = today_str()
+        month = today[:7]
+        now = now_bkk()
 
-    today_rec = None
-    month_recs = []
+        today_rec = None
+        month_recs = []
 
-    for r in records:
-        if str(r['UserID']) == str(user.id):
-            if r['Date'] == today:
-                today_rec = r
-            if r['Date'].startswith(month):
-                month_recs.append(r)
+        for r in records:
+            if str(r['UserID']) == str(user.id):
+                if r['Date'] == today:
+                    today_rec = r
+                if r['Date'].startswith(month):
+                    month_recs.append(r)
 
-    if today_rec:
-        if today_rec['CheckOut']:
-            today_text = f"เข้า {today_rec['CheckIn']} น. ออก {today_rec['CheckOut']} น. ({today_rec['Hours']} ชม.)"
+        if today_rec:
+            if today_rec['CheckOut']:
+                today_text = f"เข้า {today_rec['CheckIn']} น. | ออก {today_rec['CheckOut']} น.\n  ⏱ {today_rec['Hours']} ชม. | {today_rec['Status']}"
+            else:
+                today_text = f"เข้า {today_rec['CheckIn']} น. | ยังไม่ออก"
         else:
-            today_text = f"เข้า {today_rec['CheckIn']} น. (ยังไม่ออก)"
-    else:
-        today_text = "ยังไม่ได้เข้างาน"
+            today_text = "ยังไม่ได้เข้างาน"
 
-    done_recs = [r for r in month_recs if r['CheckOut']]
-    total_days = len(done_recs)
-    total_hours = sum(float(r['Hours']) for r in done_recs if r['Hours'])
-    complete_days = len([r for r in done_recs if '✅' in str(r['Status'])])
+        done_recs = [r for r in month_recs if r['CheckOut']]
+        total_days = len(done_recs)
+        total_hours = sum(float(r['Hours']) for r in done_recs if r['Hours'])
+        complete_days = len([r for r in done_recs if '✅' in str(r['Status'])])
 
-    await update.message.reply_text(
-        f"📊 สถิติของ {user.full_name}\n\n"
-        f"📅 วันนี้: {today_text}\n\n"
-        f"📆 เดือนนี้:\n"
-        f"  เข้างาน: {total_days} วัน\n"
-        f"  ครบ {REQUIRED_HOURS} ชม.: {complete_days} วัน\n"
-        f"  รวม: {round(total_hours, 1)} ชม."
-    )
+        text = (
+            f"┌─────────────────────\n"
+            f"│ 📊 <b>สถิติของคุณ</b>\n"
+            f"└─────────────────────\n\n"
+            f"👤 <b>{user.full_name}</b>\n\n"
+            f"📅 <b>วันนี้:</b>\n  {today_text}\n\n"
+            f"📆 <b>เดือน {month}:</b>\n"
+            f"  📌 เข้างาน: <b>{total_days} วัน</b>\n"
+            f"  ✅ ครบ {REQUIRED_HOURS} ชม.: <b>{complete_days} วัน</b>\n"
+            f"  ⏱ รวมชั่วโมง: <b>{round(total_hours, 1)} ชม.</b>"
+        )
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+    except Exception as e:
+        logger.error(f"mystatus error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def cmd_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("❌ คำสั่งนี้สำหรับ admin เท่านั้น")
         return
+    try:
+        ws = get_worksheet()
+        records = ws.get_all_records()
+        today = today_str()
+        today_recs = [r for r in records if r['Date'] == today]
+        now = now_bkk()
 
-    ws = get_worksheet()
-    records = ws.get_all_records()
-    today = today_str()
-    today_recs = [r for r in records if r['Date'] == today]
+        text = (
+            f"┌─────────────────────\n"
+            f"│ 📋 <b>รายงานวันนี้</b>\n"
+            f"│ {fmt_date(now)}\n"
+            f"└─────────────────────\n\n"
+        )
 
-    if not today_recs:
-        await update.message.reply_text(f"📋 วันนี้ ({today}) ยังไม่มีใครเข้างานเลย")
-        return
-
-    text = f"📋 รายงานวันนี้ ({today})\n\n"
-    for r in today_recs:
-        if r['CheckOut']:
-            detail = f"→ ออก {r['CheckOut']} น. ({r['Hours']} ชม.) {r['Status']}"
+        if not today_recs:
+            text += "ยังไม่มีใครเข้างานเลย 😴"
         else:
-            detail = "→ (ยังไม่ออก)"
-        text += f"👤 {r['Name']}\n   เข้า {r['CheckIn']} น. {detail}\n\n"
+            for r in today_recs:
+                if r['CheckOut']:
+                    detail = f"🔴 ออก {r['CheckOut']} น. ({r['Hours']} ชม.) {r['Status']}"
+                else:
+                    detail = "🟢 กำลังทำงานอยู่"
+                text += f"👤 <b>{r['Name']}</b>\n  เข้า {r['CheckIn']} น. | {detail}\n\n"
 
-    await update.message.reply_text(text)
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+    except Exception as e:
+        logger.error(f"report error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def cmd_monthly(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("❌ คำสั่งนี้สำหรับ admin เท่านั้น")
         return
+    try:
+        ws = get_worksheet()
+        records = ws.get_all_records()
+        month = today_str()[:7]
+        month_recs = [r for r in records if r['Date'].startswith(month)]
 
-    ws = get_worksheet()
-    records = ws.get_all_records()
-    month = today_str()[:7]
-    month_recs = [r for r in records if r['Date'].startswith(month)]
-
-    if not month_recs:
-        await update.message.reply_text("📊 เดือนนี้ยังไม่มีข้อมูล")
-        return
-
-    users = {}
-    for r in month_recs:
-        uid = r['UserID']
-        if uid not in users:
-            users[uid] = {'name': r['Name'], 'days': 0, 'hours': 0.0, 'complete': 0}
-        if r['CheckOut']:
-            users[uid]['days'] += 1
-            users[uid]['hours'] += float(r['Hours']) if r['Hours'] else 0
-            if '✅' in str(r['Status']):
-                users[uid]['complete'] += 1
-
-    text = f"📊 สรุปเดือน {month}\n\n"
-    for data in users.values():
-        avg = round(data['hours'] / data['days'], 1) if data['days'] > 0 else 0
-        text += (
-            f"👤 {data['name']}\n"
-            f"   เข้า {data['days']} วัน | ครบ {REQUIRED_HOURS} ชม.: {data['complete']} วัน\n"
-            f"   รวม {round(data['hours'], 1)} ชม. | เฉลี่ย {avg} ชม./วัน\n\n"
+        text = (
+            f"┌─────────────────────\n"
+            f"│ 📊 <b>สรุปเดือน {month}</b>\n"
+            f"└─────────────────────\n\n"
         )
 
-    await update.message.reply_text(text)
+        if not month_recs:
+            text += "ยังไม่มีข้อมูลเดือนนี้"
+        else:
+            users = {}
+            for r in month_recs:
+                uid = r['UserID']
+                if uid not in users:
+                    users[uid] = {'name': r['Name'], 'days': 0, 'hours': 0.0, 'complete': 0}
+                if r['CheckOut']:
+                    users[uid]['days'] += 1
+                    users[uid]['hours'] += float(r['Hours']) if r['Hours'] else 0
+                    if '✅' in str(r['Status']):
+                        users[uid]['complete'] += 1
+
+            for data in users.values():
+                avg = round(data['hours'] / data['days'], 1) if data['days'] > 0 else 0
+                text += (
+                    f"👤 <b>{data['name']}</b>\n"
+                    f"  📌 {data['days']} วัน | ✅ ครบ: {data['complete']} วัน\n"
+                    f"  ⏱ {round(data['hours'], 1)} ชม. | เฉลี่ย {avg} ชม./วัน\n\n"
+                )
+
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+    except Exception as e:
+        logger.error(f"monthly error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def cmd_absent(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await update.message.reply_text("❌ คำสั่งนี้สำหรับ admin เท่านั้น")
         return
+    try:
+        ws = get_worksheet()
+        records = ws.get_all_records()
+        today = today_str()
+        now = now_bkk()
 
-    ws = get_worksheet()
-    records = ws.get_all_records()
-    today = today_str()
+        all_users = {}
+        today_present = set()
 
-    all_users = {}
-    today_present = set()
+        for r in records:
+            uid = r['UserID']
+            all_users[uid] = r['Name']
+            if r['Date'] == today:
+                today_present.add(uid)
 
-    for r in records:
-        uid = r['UserID']
-        all_users[uid] = r['Name']
-        if r['Date'] == today:
-            today_present.add(uid)
+        absent = {uid: name for uid, name in all_users.items() if uid not in today_present}
 
-    absent = {uid: name for uid, name in all_users.items() if uid not in today_present}
+        text = (
+            f"┌─────────────────────\n"
+            f"│ 😴 <b>ยังไม่เข้างาน</b>\n"
+            f"│ {fmt_date(now)}\n"
+            f"└─────────────────────\n\n"
+        )
 
-    if not absent:
-        await update.message.reply_text("✅ วันนี้ทุกคนเข้างานหมดแล้ว!")
-        return
+        if not absent:
+            text = "✅ วันนี้ทุกคนเข้างานหมดแล้ว! 🎉"
+        else:
+            for name in absent.values():
+                text += f"• {name}\n"
 
-    text = f"😴 วันนี้ยังไม่เข้างาน ({today}):\n\n"
-    for name in absent.values():
-        text += f"• {name}\n"
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
-    await update.message.reply_text(text)
+    except Exception as e:
+        logger.error(f"absent error: {e}")
+        await update.message.reply_text(f"❌ เกิดข้อผิดพลาด: {e}")
 
 
 async def remind_checkout(context: ContextTypes.DEFAULT_TYPE):
-    ws = get_worksheet()
-    records = ws.get_all_records()
-    today = today_str()
+    try:
+        ws = get_worksheet()
+        records = ws.get_all_records()
+        today = today_str()
 
-    for r in records:
-        if r['Date'] == today and r['CheckIn'] and not r['CheckOut']:
-            try:
-                await context.bot.send_message(
-                    chat_id=int(r['UserID']),
-                    text=f"⏰ อย่าลืม /checkout นะ!\nเข้างานมาตั้งแต่ {r['CheckIn']} น. แล้ว"
-                )
-            except Exception as e:
-                logger.error(f"Reminder failed for {r['UserID']}: {e}")
+        for r in records:
+            if r['Date'] == today and r['CheckIn'] and not r['CheckOut']:
+                try:
+                    await context.bot.send_message(
+                        chat_id=int(r['UserID']),
+                        text=(
+                            f"⏰ <b>อย่าลืม /checkout นะ!</b>\n\n"
+                            f"👤 {r['Name']}\n"
+                            f"🟢 เข้างานตั้งแต่ {r['CheckIn']} น. แล้ว"
+                        ),
+                        parse_mode=ParseMode.HTML
+                    )
+                except Exception as e:
+                    logger.error(f"Reminder failed for {r['UserID']}: {e}")
+    except Exception as e:
+        logger.error(f"remind_checkout error: {e}")
 
 
 def main():
