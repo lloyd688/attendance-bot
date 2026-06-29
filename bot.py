@@ -3,6 +3,8 @@ import json
 import logging
 from datetime import datetime, time as dtime
 import pytz
+from dotenv import load_dotenv
+load_dotenv()
 import gspread
 from google.oauth2.service_account import Credentials
 from telegram import Update
